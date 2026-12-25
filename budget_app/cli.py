@@ -3,6 +3,7 @@ import sys
 
 from .service import BudgetService
 from .decorators import handle_errors
+from .formatters import print_transactions
 
 
 def handle_add(service: BudgetService) -> None:
@@ -41,24 +42,15 @@ def handle_add(service: BudgetService) -> None:
     print(f"[저장 완료] id={transaction.id}")
 
 
-def handle_list(service: BudgetService, limit: int) -> None:
+def handle_list(
+    service: BudgetService,
+    limit: int
+) -> None:
 
-    found = False
-
-    for tx in service.list_transactions(limit):
-        found = True
-
-        print(
-            f"{tx.id} | "
-            f"{tx.date} | "
-            f"{tx.type} | "
-            f"{tx.category} | "
-            f"{tx.amount:,}원 | "
-            f"{tx.memo}"
-        )
-
-    if not found:
-        print("[안내] 등록된 거래가 없습니다.")
+    print_transactions(
+        service.list_transactions(limit),
+        "[안내] 등록된 거래가 없습니다."
+    )
 
 def handle_category(
     service: BudgetService,
@@ -128,8 +120,6 @@ def handle_search(
     args: argparse.Namespace
 ) -> None:
 
-    found = False
-
     transactions = service.search_transactions(
         start_date=args.start_date,
         end_date=args.end_date,
@@ -139,21 +129,10 @@ def handle_search(
         tag=args.tag
     )
 
-    for tx in transactions:
-        found = True
-
-        print(
-            f"{tx.id} | "
-            f"{tx.date} | "
-            f"{tx.type} | "
-            f"{tx.category} | "
-            f"{tx.amount:,}원 | "
-            f"{tx.memo}"
-        )
-
-    if not found:
-        print("[안내] 검색 조건에 해당하는 거래가 없습니다.")
-
+    print_transactions(
+        transactions,
+        "[안내] 검색 조건에 해당하는 거래가 없습니다."
+    )
     # 월별 요약 명령어 처리
 def handle_summary(
     service: BudgetService,
@@ -269,6 +248,87 @@ class CLIArgumentParser(argparse.ArgumentParser):
         )
 
         raise SystemExit(2)
+
+# 백업 명령어 처리
+def handle_backup(service: BudgetService) -> None:
+    backup_path = service.backup()
+
+    print(f"[백업 완료] {backup_path}")
+
+# 반복 거래 명령어 처리
+def handle_recurring(
+    service: BudgetService,
+    args: argparse.Namespace
+) -> None:
+
+    if args.recurring_command == "add":
+
+        day = int(input("매월 거래일(1~31): "))
+
+        transaction_type = input(
+            "타입(income/expense): "
+        ).strip()
+
+        print(
+            "등록된 카테고리:",
+            ", ".join(service.list_categories())
+        )
+
+        category = input("카테고리: ").strip()
+        amount = int(input("금액(양수): "))
+        memo = input("메모(선택): ").strip()
+
+        tags = [
+            tag.strip()
+            for tag in input("태그(쉼표 구분, 선택): ").split(",")
+            if tag.strip()
+        ]
+
+        rule = service.add_recurring(
+            day,
+            transaction_type,
+            category,
+            amount,
+            memo,
+            tags
+        )
+
+        print(f"[저장 완료] recurring_id={rule.id}")
+
+    elif args.recurring_command == "list":
+
+        rules = service.list_recurring()
+
+        if not rules:
+            print("[안내] 등록된 반복 거래가 없습니다.")
+
+        for rule in rules:
+
+            print(
+                f"{rule.id} | "
+                f"매월 {rule.day}일 | "
+                f"{rule.type} | "
+                f"{rule.category} | "
+                f"{rule.amount:,}원 | "
+                f"{rule.memo}"
+            )
+
+    elif args.recurring_command == "generate":
+
+        generated, skipped = service.generate_recurring(
+            args.month
+        )
+
+        print(
+            f"[완료] generated={generated}, "
+            f"skipped={skipped}"
+        )
+
+    elif args.recurring_command == "remove":
+
+        service.remove_recurring(args.id)
+
+        print(f"[삭제 완료] recurring_id={args.id}")
 
 
 @handle_errors
@@ -400,6 +460,41 @@ def main() -> int:
     export_parser.add_argument("-from", "--from", dest="start_date")
     export_parser.add_argument("-to", "--to", dest="end_date")
 
+    backup_parser = subparsers.add_parser(
+        "backup",
+        help="가계부 데이터 백업"
+    )
+
+    backup_parser.add_argument("-help", action="help")
+
+        # recurring 명령어
+    recurring_parser = subparsers.add_parser(
+        "recurring",
+        help="반복 거래 관리"
+    )
+
+    recurring_parser.add_argument("-help", action="help")
+
+    recurring_subparsers = recurring_parser.add_subparsers(
+        dest="recurring_command",
+        required=True
+    )
+
+    for command in ("add", "list", "generate", "remove"):
+
+        command_parser = recurring_subparsers.add_parser(command)
+        command_parser.add_argument("-help", action="help")
+
+        if command == "generate":
+            command_parser.add_argument(
+                "-month", "--month", required=True
+            )
+
+        elif command == "remove":
+            command_parser.add_argument(
+                "-id", "--id", required=True
+            )
+
     # 사용자 명령어 분석
     args = parser.parse_args()
 
@@ -436,5 +531,11 @@ def main() -> int:
 
     elif args.command == "export":
         handle_export(service, args)
+
+    elif args.command == "backup":
+        handle_backup(service)
+
+    elif args.command == "recurring":
+        handle_recurring(service, args)
 
     return 0

@@ -9,8 +9,18 @@ import csv
 import os
 import tempfile
 
-from .models import Transaction, MonthlySummary
-from .repository import TransactionRepository, CategoryStore, BudgetStore
+from .models import Transaction, MonthlySummary, RecurringRule
+from datetime import datetime
+from zipfile import ZipFile, ZIP_DEFLATED
+from uuid import uuid5, NAMESPACE_URL
+
+
+from .repository import(
+    TransactionRepository,
+    CategoryStore,
+    BudgetStore,
+    RecurringStore
+)
 
 
 
@@ -20,6 +30,7 @@ class BudgetService:
         self.repository = TransactionRepository(data_dir)
         self.category_store = CategoryStore(data_dir)
         self.budget_store = BudgetStore(data_dir)
+        self.recurring_store = RecurringStore(data_dir)
 
     def validate_transaction(
         self,
@@ -105,6 +116,12 @@ class BudgetService:
             if transaction.category == category:
                 raise ValueError(
                     "사용 중인 카테고리는 삭제할 수 없습니다."
+                )
+        
+        for rule in self.recurring_store.list_rules():
+            if rule.category == category:
+                raise ValueError(
+                    "반복 거래에서 사용 중인 카테고리는 삭제할 수 없습니다."
                 )
 
         self.category_store.remove(category)
@@ -361,7 +378,8 @@ class BudgetService:
         protected_files = (
             self.repository.file_path,
             self.category_store.file_path,
-            self.budget_store.file_path
+            self.budget_store.file_path,
+            self.recurring_store.file_path
         )
 
         if any(
@@ -424,3 +442,155 @@ class BudgetService:
                 temp_path.unlink(missing_ok=True)
 
         return count
+
+    def backup(self) -> Path:
+
+        backup_dir = self.repository.data_dir / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+
+        backup_path = backup_dir / f"budget_backup_{timestamp}.zip"
+
+        files = [
+            self.repository.file_path,
+            self.category_store.file_path,
+            self.budget_store.file_path,
+            self.recurring_store.file_path
+        ]
+
+        temp_path = None
+
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=backup_dir,
+                delete=False
+            ) as file:
+
+                temp_path = Path(file.name)
+
+            with ZipFile(
+                temp_path,
+                "w",
+                compression=ZIP_DEFLATED
+            ) as backup_file:
+
+                for file_path in files:
+                    backup_file.write(
+                        file_path,
+                        arcname=file_path.name
+                    )
+
+            os.replace(temp_path, backup_path)
+
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+        return backup_path
+
+        # 반복 거래 등록
+    def add_recurring(
+        self,
+        day: int,
+        transaction_type: str,
+        category: str,
+        amount: int,
+        memo: str = "",
+        tags: list[str] | None = None
+    ) -> RecurringRule:
+
+        if not 1 <= day <= 31:
+            raise ValueError("거래일은 1~31 사이여야 합니다.")
+
+        rule = RecurringRule(
+            id=Transaction.generate_id(),
+            day=day,
+            type=transaction_type,
+            category=category,
+            amount=amount,
+            memo=memo,
+            tags=tags if tags is not None else []
+        )
+
+        # 기존 거래 검증 함수 재사용
+        transaction = Transaction(
+            id=rule.id,
+            type=rule.type,
+            date="2000-01-01",
+            amount=rule.amount,
+            category=rule.category,
+            memo=rule.memo,
+            tags=rule.tags
+        )
+
+        self.validate_transaction(transaction)
+        self.recurring_store.add(rule)
+
+        return rule
+
+    # 반복 거래 목록
+    def list_recurring(self) -> list[RecurringRule]:
+
+        return self.recurring_store.list_rules()
+
+    # 반복 거래 삭제
+    def remove_recurring(self, rule_id: str) -> None:
+
+        self.recurring_store.remove(rule_id)
+
+    # 특정 월의 반복 거래 자동 생성
+    def generate_recurring(
+        self,
+        month: str
+    ) -> tuple[int, int]:
+
+        self.validate_month(month)
+
+        year, month_number = map(int, month.split("-"))
+        last_day = monthrange(year, month_number)[1]
+
+        rules = self.recurring_store.list_rules()
+
+        candidates: dict[str, Transaction] = {}
+        skipped = 0
+
+        for rule in rules:
+
+            # 31일이 없는 달은 해당 달의 마지막 날짜 사용
+            day = min(rule.day, last_day)
+
+            # 반복 규칙 ID와 월을 이용하여 고정 거래 ID 생성
+            transaction_id = str(
+                uuid5(
+                    NAMESPACE_URL,
+                    f"budget-app:{rule.id}:{month}"
+                )
+            )
+
+            transaction = Transaction(
+                id=transaction_id,
+                type=rule.type,
+                date=f"{month}-{day:02d}",
+                amount=rule.amount,
+                category=rule.category,
+                memo=rule.memo,
+                tags=rule.tags
+            )
+
+            self.validate_transaction(transaction)
+            candidates[transaction_id] = transaction
+
+        # 이미 생성된 거래는 제외
+        for transaction in self.repository.iter_transactions():
+
+            if transaction.id in candidates:
+                del candidates[transaction.id]
+                skipped += 1
+
+        if candidates:
+            self.repository.add_many(
+                list(candidates.values())
+            )
+
+        return len(candidates), skipped

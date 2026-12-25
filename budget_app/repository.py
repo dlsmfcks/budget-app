@@ -4,7 +4,8 @@ import tempfile
 from pathlib import Path
 from typing import Iterator, Iterable
 
-from .models import Transaction
+from .models import Transaction, RecurringRule
+from .storage import atomic_write_jsonl
 
 
 class TransactionRepository:
@@ -24,35 +25,15 @@ class TransactionRepository:
                     data = json.loads(line)
                     yield Transaction.from_dict(data)
 
-    def _rewrite(self, transactions: Iterable[Transaction]) -> None:
-        temp_path = None
+    def _rewrite(
+        self,
+        transactions: Iterable[Transaction]
+    ) -> None:
 
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.data_dir,
-                delete=False
-            ) as file:
-
-                temp_path = Path(file.name)
-
-                for transaction in transactions:
-                    file.write(
-                        json.dumps(
-                            transaction.to_dict(),
-                            ensure_ascii=False
-                        ) + "\n"
-                    )
-
-                file.flush()
-                os.fsync(file.fileno())
-
-            os.replace(temp_path, self.file_path)
-
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
+        atomic_write_jsonl(
+            self.file_path,
+            (tx.to_dict() for tx in transactions)
+        )
 
     def add(self, transaction: Transaction) -> None:
 
@@ -199,32 +180,11 @@ class CategoryStore:
             return category in self.get_categories()
 
         def _rewrite(self, categories: list[str]) -> None:
-            temp_path = None
-        
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=self.data_dir,
-                    delete=False
-                ) as file:
 
-                    temp_path = Path(file.name)
-
-                    for category in categories:
-                        file.write(
-                            json.dumps(
-                                {"name": category},
-                                ensure_ascii=False
-                            ) + "\n"
-                        )
-
-                    file.flush()
-                    os.fsync(file.fileno())
-                os.replace(temp_path, self.file_path)
-            finally:
-                if temp_path is not None:
-                    temp_path.unlink(missing_ok=True)
+            atomic_write_jsonl(
+                self.file_path,
+                ({"name": category} for category in categories)
+            )
 
         def add(self, category: str) -> None:
             categories = self.get_categories()
@@ -280,31 +240,69 @@ class BudgetStore:
 
         budgets[month] = amount
 
-        temp_path = None
+        atomic_write_jsonl(
+            self.file_path,
+            (
+                {
+                    "month": key,
+                    "amount": value
+                }
+                for key, value in budgets.items()
+            )
+        )
 
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.data_dir,
-                delete=False
-            ) as file:
 
-                temp_path = Path(file.name)
+class RecurringStore:
 
-                for month, amount in budgets.items():
-                    file.write(
-                        json.dumps({
-                            "month": month,
-                            "amount": amount
-                        }, ensure_ascii=False) + "\n"
+    def __init__(self, data_dir: str = "data") -> None:
+
+        self.data_dir = Path(data_dir)
+        self.file_path = self.data_dir / "recurring.jsonl"
+
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.file_path.touch(exist_ok=True)
+
+    # 반복 거래 목록 조회
+    def list_rules(self) -> list[RecurringRule]:
+
+        rules = []
+
+        with self.file_path.open("r", encoding="utf-8") as file:
+
+            for line in file:
+
+                if line.strip():
+                    rules.append(
+                        RecurringRule.from_dict(json.loads(line))
                     )
 
-                file.flush()
-                os.fsync(file.fileno())
+        return rules
 
-            os.replace(temp_path, self.file_path)
+    # 반복 거래 등록
+    def add(self, rule: RecurringRule) -> None:
 
-        finally:
-            if temp_path is not None:
-                temp_path.unlink(missing_ok=True)
+        rules = self.list_rules()
+        rules.append(rule)
+
+        atomic_write_jsonl(
+            self.file_path,
+            (item.to_dict() for item in rules)
+        )
+
+    # 반복 거래 삭제
+    def remove(self, rule_id: str) -> None:
+
+        rules = self.list_rules()
+
+        remaining = [
+            rule for rule in rules
+            if rule.id != rule_id
+        ]
+
+        if len(remaining) == len(rules):
+            raise ValueError("존재하지 않는 반복 거래 ID입니다.")
+
+        atomic_write_jsonl(
+            self.file_path,
+            (rule.to_dict() for rule in remaining)
+        )
