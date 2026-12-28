@@ -297,6 +297,11 @@ class BudgetService:
             "date", "type", "category", "amount"
         }
 
+        allowed_columns = {
+            "date", "type", "category",
+            "amount", "memo", "tags"
+        }
+
         try:
             with open(
                 file_path,
@@ -307,16 +312,36 @@ class BudgetService:
 
                 reader = csv.DictReader(file, strict=True)
 
-                if not required_columns.issubset(
-                    reader.fieldnames or []
-                ):
-                    raise ValueError("CSV 필수 헤더가 누락되었습니다.")
+                headers = reader.fieldnames or []
 
+                # 중복 헤더 검증
+                if len(headers) != len(set(headers)):
+                    raise ValueError("CSV 헤더가 중복되었습니다.")
+
+                # 필수 헤더 검증
+                missing = required_columns - set(headers)
+
+                if missing:
+                    raise ValueError(
+                        f"필수 헤더 누락: {', '.join(sorted(missing))}"
+                    )
+
+                # 허용되지 않은 헤더 검증
+                unknown = set(headers) - allowed_columns
+
+                if unknown:
+                    raise ValueError(
+                        f"허용되지 않은 헤더: {', '.join(sorted(unknown))}"
+                    )
+
+                # 거래 데이터 처리
                 for row in reader:
 
                     try:
                         if None in row:
-                            raise ValueError("CSV 열 개수가 올바르지 않습니다.")
+                            raise ValueError(
+                                "CSV 열 개수가 올바르지 않습니다."
+                            )
 
                         transaction = Transaction(
                             id=Transaction.generate_id(),
@@ -332,7 +357,6 @@ class BudgetService:
                             ]
                         )
 
-                        # 기존 입력 검증 함수 재사용
                         self.validate_transaction(transaction)
 
                         transactions.append(transaction)
@@ -341,8 +365,11 @@ class BudgetService:
                         skipped += 1
 
         except csv.Error as error:
-            raise ValueError(f"CSV 형식 오류: {error}") from error
+            raise ValueError(
+                f"CSV 형식 오류: {error}"
+            ) from error
 
+        # 정상 거래 일괄 저장
         if transactions:
             self.repository.add_many(transactions)
 
