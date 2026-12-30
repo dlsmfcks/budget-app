@@ -2,7 +2,7 @@ import argparse
 import sys
 
 from .service import BudgetService
-from .decorators import handle_errors
+from .decorators import handle_errors, log_execution
 from .formatters import print_transactions
 
 
@@ -331,6 +331,7 @@ def handle_recurring(
         print(f"[삭제 완료] recurring_id={args.id}")
 
 
+@log_execution
 @handle_errors
 def main() -> int:
 
